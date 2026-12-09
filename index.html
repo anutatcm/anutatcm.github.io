@@ -1,0 +1,1765 @@
+<!DOCTYPE html>
+<!-- 阿岛养生日记 · 单页版（本草调理 v1.4 的 Web 复刻）
+
+     对应小程序 D:\my\caobenjiu\web\miniprogram，三个页签、85 条症状、结果六个板块、
+     记录只留最近 10 条，行为与小程序一致。单文件、无依赖、可直接双击打开。
+
+     与小程序的三处必然差异（浏览器没有对应的原生能力）：
+     1. 云托管 callContainer / wx.cloud.uploadFile 都没有，照片无法进对象存储，
+        改为两种模式：默认「演示模式」完全本地跑；切到「连接后端」后走 fetch，
+        照片以 base64 随请求发送（后端若只认 imageUrl 会自动退回纯文字分析）。
+     2. wx.setStorageSync → localStorage，记录里存压缩后的小图（浏览器没有 fileID
+        可换临时链接，只能自己存图，所以缩到 720px/q0.6 控制体积）。
+     3. 轮询进度、授权码、弹窗都用页面内实现，语义与 wx.showModal / showToast 对齐。
+
+     小程序里那些踩坑注释一并保留，避免以后 Web 版重犯：为什么存快照不存引用、
+     为什么核销不能重试、为什么照片拿不到地址时宁可报错也不能静默降级。 -->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light">
+<meta name="theme-color" content="#f5f7f2">
+<title>阿岛养生日记</title>
+<style>
+/* 配色与字号直接照搬小程序 app.wxss。
+   小程序用 rpx（750rpx = 屏宽），Web 版按 375pt 基准折算成 px，即 rpx 值除以 2，
+   这样 30rpx 的字在两边都是 15px，视觉一致。 */
+:root {
+    --bg: #f5f7f2;
+    --card: #ffffff;
+    --ink: #263028;
+    --muted: #7a8577;
+    --line: #e6ebe1;
+    --brand: #3f6b4a;
+    --brand-soft: #eaf1e9;
+    --accent: #8a6d3b;
+    --danger: #b04a4a;
+    --danger-line: #e8cccc;
+    --radius: 10px;
+}
+
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+
+html, body {
+    margin: 0;
+    padding: 0;
+    min-height: 100%;
+    background: #eef1e9;
+    color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", "Microsoft YaHei", sans-serif;
+    font-size: 15px;
+    line-height: 1.6;
+    -webkit-text-size-adjust: 100%;
+}
+
+button, input, textarea { font-family: inherit; font-size: inherit; color: inherit; }
+button { border: 0; background: none; padding: 0; cursor: pointer; }
+.hidden { display: none !important; }
+
+/* 手机全宽，桌面上一栏居中对齐，模拟小程序的单列布局 */
+#app {
+    max-width: 560px;
+    margin: 0 auto;
+    min-height: 100vh;
+    background: var(--bg);
+    position: relative;
+    box-shadow: 0 0 40px rgba(38, 48, 40, 0.06);
+}
+
+.navbar {
+    position: sticky;
+    top: 0;
+    z-index: 50;
+    height: 46px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(245, 247, 242, 0.94);
+    backdrop-filter: saturate(180%) blur(12px);
+    border-bottom: 1px solid var(--line);
+}
+.nav-title { font-size: 16px; font-weight: 600; letter-spacing: 1px; }
+.nav-badge {
+    position: absolute;
+    right: 12px;
+    top: 50%;
+    transform: translateY(-50%);
+    font-size: 11px;
+    line-height: 1;
+    padding: 5px 8px;
+    border-radius: 999px;
+    background: #f3ecd9;
+    color: #8a7645;
+    border: 1px solid #e4d8b9;
+}
+.nav-badge.live { background: var(--brand-soft); color: var(--brand); border-color: #cfe0cb; }
+
+.view { padding: 12px 12px 96px; }
+
+.card {
+    background: var(--card);
+    border-radius: var(--radius);
+    padding: 14px;
+    margin-bottom: 12px;
+    box-shadow: 0 1px 8px rgba(38, 48, 40, 0.04);
+}
+
+.card-title { font-size: 16px; font-weight: 600; color: var(--ink); margin-bottom: 8px; }
+.card-head { margin-bottom: 6px; }
+
+.muted { color: var(--muted); font-size: 13px; }
+.tiny { font-size: 11px; color: var(--muted); }
+.right { text-align: right; }
+.center { text-align: center; }
+.row { display: flex; align-items: center; }
+.between { justify-content: space-between; }
+.wrap { flex-wrap: wrap; }
+
+.btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    height: 44px;
+    border-radius: 8px;
+    font-size: 15px;
+    background: var(--brand);
+    color: #fff;
+}
+.btn:active { opacity: 0.88; }
+.btn.ghost { background: var(--brand-soft); color: var(--brand); }
+.btn.plain { background: #fff; color: var(--ink); border: 1px solid var(--line); }
+.btn[disabled] { opacity: 0.5; cursor: default; }
+.btn.small { height: 36px; font-size: 14px; width: auto; padding: 0 16px; }
+
+/* 症状 chip */
+.chip {
+    padding: 5px 11px;
+    border-radius: 999px;
+    font-size: 13px;
+    background: var(--brand-soft);
+    color: var(--brand);
+    margin: 0 8px 8px 0;
+    border: 1px solid transparent;
+    transition: background 0.15s ease, color 0.15s ease;
+}
+.chip.on { background: var(--brand); color: #fff; }
+
+.sym-group { margin-bottom: 12px; }
+.sym-cat { font-size: 13px; font-weight: 600; color: var(--accent); margin-bottom: 6px; }
+
+.divider { height: 1px; background: var(--line); margin: 10px 0; }
+
+.empty { text-align: center; color: var(--muted); padding: 40px 20px; font-size: 14px; }
+
+/* 三个标签页：三等分，白底高亮当前项 */
+.tabs {
+    display: flex;
+    background: #eef2ea;
+    border-radius: 6px;
+    padding: 3px;
+    margin-bottom: 10px;
+}
+.tab {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 7px 0;
+    font-size: 13px;
+    color: var(--muted);
+    border-radius: 5px;
+    white-space: nowrap;
+}
+.tab.on {
+    background: #fff;
+    color: var(--brand);
+    font-weight: 600;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+/* 角标 = 该块已选条数 / 已填字数。未选中的用灰绿，避免和当前 tab 抢注意力 */
+.tab-badge {
+    margin-left: 4px;
+    min-width: 15px;
+    padding: 0 4px;
+    font-size: 10px;
+    line-height: 15px;
+    font-weight: 500;
+    text-align: center;
+    color: #fff;
+    background: #b6c3b2;
+    border-radius: 8px;
+}
+.tab.on .tab-badge { background: var(--brand); }
+
+.notes {
+    width: 100%;
+    min-height: 90px;
+    padding: 10px;
+    background: #fafbf8;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    font-size: 14px;
+    line-height: 1.6;
+    resize: vertical;
+    outline: none;
+}
+.notes:focus { border-color: #cfe0cb; }
+
+/* 舌象上传 */
+.upload {
+    height: 120px;
+    border: 1px dashed #c8d4c4;
+    border-radius: 8px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    background: #fafbf8;
+    width: 100%;
+}
+.upload-plus { font-size: 36px; color: #b6c4b2; line-height: 1; }
+.preview-img { width: 100%; border-radius: 6px; display: block; }
+
+.analyze { margin: 4px 0 12px; }
+
+/* 任务进度 */
+.task-progress { margin: 4px 0 8px; padding: 0 2px; }
+.task-track { height: 5px; background: #eef2ea; border-radius: 999px; overflow: hidden; }
+.task-fill {
+    height: 100%;
+    width: 0;
+    background: var(--brand);
+    border-radius: 999px;
+    transition: width 0.4s ease;
+}
+.task-meta {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-top: 6px;
+    font-size: 12px;
+    color: var(--muted);
+}
+.task-pct { color: var(--brand); font-weight: 600; }
+
+.disclaimer {
+    font-size: 11px;
+    color: var(--muted);
+    line-height: 1.5;
+    padding: 0 6px 12px;
+}
+
+/* 结果区 */
+.result { margin-top: 8px; }
+.core-card { text-align: center; padding: 20px 14px; }
+.core-title {
+    font-size: 20px;
+    font-weight: 600;
+    letter-spacing: 2px;
+    color: var(--brand);
+    margin-top: 8px;
+}
+.body-text { font-size: 14px; line-height: 1.8; color: #3a443b; white-space: pre-wrap; }
+
+.region { padding: 10px 0; border-bottom: 1px solid var(--line); }
+.region:last-child { border-bottom: none; }
+.region-name { font-size: 15px; font-weight: 600; }
+.part-tag {
+    font-size: 11px;
+    color: var(--brand);
+    background: var(--brand-soft);
+    padding: 2px 8px;
+    border-radius: 999px;
+}
+.region-purpose { font-size: 13px; color: #3a443b; margin-top: 4px; }
+.region-points { font-size: 12px; color: var(--muted); margin-top: 3px; }
+
+/* 演示模式提示：结果来自本地示例数据，必须显眼，否则容易被当成真实分析 */
+.demo-note {
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
+    background: #fdf8ee;
+    border: 1px solid #e6dcc0;
+    color: #8a7645;
+    border-radius: 8px;
+    padding: 9px 11px;
+    font-size: 12px;
+    line-height: 1.5;
+    margin-bottom: 12px;
+}
+
+/* 记录页 */
+.record { padding: 12px 14px; }
+.rec-head { flex: 1; min-width: 0; cursor: pointer; }
+.rec-date { font-size: 12px; color: var(--muted); }
+.rec-title {
+    font-size: 15px;
+    font-weight: 600;
+    margin-top: 2px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.rec-arrow { font-size: 12px; color: var(--brand); flex: none; margin-left: 8px; cursor: pointer; }
+.rec-detail { padding-top: 2px; }
+.rec-sec-title { font-size: 13px; font-weight: 600; color: var(--accent); margin: 8px 0 3px; }
+.rec-img { width: 100%; border-radius: 6px; margin: 4px 0; display: block; }
+.rec-none { color: var(--muted); }
+.rec-cnt { font-size: 12px; font-weight: 400; color: var(--muted); }
+.rec-core { font-size: 17px; font-weight: 600; color: var(--brand); letter-spacing: 1.5px; text-align: center; }
+.rec-region { padding: 10px 0; border-bottom: 1px solid var(--line); }
+.rec-rpart {
+    font-size: 11px;
+    color: var(--brand);
+    background: var(--brand-soft);
+    padding: 2px 8px;
+    border-radius: 999px;
+}
+.del {
+    margin-top: 14px;
+    text-align: center;
+    font-size: 13px;
+    color: var(--danger);
+    padding: 8px;
+    border: 1px solid var(--danger-line);
+    border-radius: 6px;
+    width: 100%;
+}
+
+/* 我的页 */
+.quota { text-align: center; padding: 24px 16px 20px; }
+.quota-label { font-size: 13px; color: var(--muted); letter-spacing: 1px; }
+.quota-num {
+    font-size: 48px;
+    font-weight: 700;
+    color: var(--brand);
+    line-height: 1.2;
+    margin: 6px 0 2px;
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+}
+.quota-num.zero { color: var(--danger); }
+.quota-sub { font-size: 12px; color: var(--muted); min-height: 17px; }
+.quota-sub.warn { color: var(--danger); }
+.recharge { margin-top: 18px; }
+
+.field { margin-bottom: 10px; }
+.field-label { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+.input {
+    width: 100%;
+    height: 38px;
+    padding: 0 10px;
+    background: #fafbf8;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    font-size: 14px;
+    outline: none;
+}
+.input:focus { border-color: #cfe0cb; }
+.seg { display: flex; background: #eef2ea; border-radius: 6px; padding: 3px; }
+.seg-item {
+    flex: 1;
+    text-align: center;
+    padding: 6px 0;
+    font-size: 13px;
+    color: var(--muted);
+    border-radius: 5px;
+}
+.seg-item.on { background: #fff; color: var(--brand); font-weight: 600; }
+.checkline { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; color: #3a443b; }
+.checkline input { margin-top: 4px; }
+.link-btn { color: var(--brand); font-size: 13px; text-decoration: underline; }
+
+/* 底部页签 */
+.tabbar {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 50px;
+    display: flex;
+    align-items: center;
+    justify-content: space-around;
+    background: #fff;
+    border-top: 1px solid var(--line);
+    padding-bottom: env(safe-area-inset-bottom);
+    z-index: 100;
+    max-width: 560px;
+    margin: 0 auto;
+}
+.tab-item {
+    flex: 1;
+    text-align: center;
+    font-size: 14px;
+    color: var(--muted);
+    line-height: 50px;
+}
+.tab-item.on { color: var(--brand); font-weight: 600; }
+
+/* 轻提示 */
+.toast {
+    position: fixed;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    max-width: 78vw;
+    padding: 10px 16px;
+    background: rgba(30, 38, 32, 0.86);
+    color: #fff;
+    font-size: 14px;
+    line-height: 1.5;
+    border-radius: 8px;
+    z-index: 300;
+    text-align: center;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.2s ease;
+}
+.toast.show { opacity: 1; }
+
+/* 弹窗：替代 wx.showModal */
+.modal-mask {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.42);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    z-index: 400;
+}
+.modal {
+    width: 100%;
+    max-width: 320px;
+    background: #fff;
+    border-radius: 12px;
+    padding: 20px 18px 14px;
+    text-align: center;
+}
+.modal-title { font-size: 16px; font-weight: 600; margin-bottom: 8px; }
+.modal-body {
+    font-size: 14px;
+    color: #3a443b;
+    line-height: 1.6;
+    white-space: pre-wrap;
+    text-align: left;
+}
+.modal-input { margin-top: 10px; }
+.modal-actions { display: flex; gap: 8px; margin-top: 16px; }
+.modal-actions .btn { flex: 1; height: 40px; font-size: 15px; }
+.btn.danger { background: var(--danger); }
+</style>
+</head>
+<body>
+<div id="app">
+    <header class="navbar">
+        <div class="nav-title">阿岛养生日记</div>
+        <div class="nav-badge" id="modeBadge">演示</div>
+    </header>
+
+    <!-- ========== 自检 ========== -->
+    <section class="view" id="view-analyze">
+        <!-- 舌象上传（放在最前，和小程序顺序一致） -->
+        <div class="card">
+            <div class="card-title">舌象照片</div>
+            <button class="upload" id="uploadBox">
+                <span class="upload-plus">＋</span>
+                <span class="muted">点击上传一张舌象照片</span>
+            </button>
+            <div id="previewWrap" class="hidden">
+                <img class="preview-img" id="previewImg" alt="舌象照片预览">
+                <div class="tiny center" style="margin-top:6px">点击可重新选择</div>
+            </div>
+            <input type="file" id="fileInput" accept="image/*" class="hidden">
+        </div>
+
+        <!-- 症状选择 -->
+        <div class="card">
+            <div class="card-head row between">
+                <div class="card-title" style="margin:0">身体状况</div>
+                <div class="tiny">已选 <span id="selCount">0</span></div>
+            </div>
+
+            <div class="tabs">
+                <button class="tab on" data-tab="body">身体感受<span class="tab-badge hidden" id="badgeBody">0</span></button>
+                <button class="tab" data-tab="exam">体检指标<span class="tab-badge hidden" id="badgeExam">0</span></button>
+                <button class="tab" data-tab="notes">补充说明<span class="tab-badge hidden" id="badgeNotes">0</span></button>
+            </div>
+
+            <!-- 两块症状面板用 display 切换而不是重建：85 个 chip 反复重建会明显卡顿 -->
+            <div id="panelBody"></div>
+            <div id="panelExam" class="hidden"></div>
+
+            <div id="panelNotes" class="hidden">
+                <textarea class="notes" id="notesInput" maxlength="500"
+                    placeholder="用自己的话描述最近的身体感受，例如：早上起来嘴里发苦，晚上翻来覆去睡不好……"></textarea>
+                <div class="tiny right" style="margin-top:4px"><span id="notesCount">0</span>/500</div>
+            </div>
+        </div>
+
+        <!-- 任务进度 -->
+        <div class="task-progress hidden" id="taskProgress">
+            <div class="task-track"><div class="task-fill" id="taskFill"></div></div>
+            <div class="task-meta">
+                <span id="taskText">分析中…</span>
+                <span class="task-pct"><span id="taskPct">0</span>%<span id="taskElapsed"></span></span>
+            </div>
+        </div>
+
+        <button class="btn analyze" id="analyzeBtn">开始分析</button>
+
+        <div class="disclaimer">分析与建议由大模型给出，不是处方，食疗方为日常饮食参考，不能替代专业医疗诊断，如有任何身体不适请及时就医。</div>
+
+        <div class="result hidden" id="resultWrap"></div>
+    </section>
+
+    <!-- ========== 记录 ========== -->
+    <section class="view hidden" id="view-records">
+        <div id="recordsList"></div>
+    </section>
+
+    <!-- ========== 我的 ========== -->
+    <section class="view hidden" id="view-me">
+        <div class="card quota">
+            <div class="quota-label">可用检测次数</div>
+            <div class="quota-num" id="quotaNum">—</div>
+            <div class="quota-sub" id="quotaSub">查询中…</div>
+            <button class="btn recharge" id="rechargeBtn">充值</button>
+            <div class="tiny" style="margin-top:8px" id="rechargeHint"></div>
+        </div>
+
+        <div class="card">
+            <div class="card-head row between" id="advToggle" style="cursor:pointer">
+                <div class="card-title" style="margin:0">高级设置</div>
+                <div class="tiny" id="advArrow">展开</div>
+            </div>
+            <div id="advPanel" class="hidden">
+                <div class="divider"></div>
+
+                <div class="field">
+                    <div class="field-label">运行模式</div>
+                    <div class="seg" id="modeSeg">
+                        <button class="seg-item on" data-mode="demo">演示（本地）</button>
+                        <button class="seg-item" data-mode="api">连接后端</button>
+                    </div>
+                </div>
+
+                <div class="field" id="baseUrlField">
+                    <div class="field-label">后端地址</div>
+                    <input class="input" id="baseUrlInput" placeholder="https://xxx.sh.run.tcloudbase.com">
+                </div>
+
+                <div class="row" style="gap:8px;margin-bottom:10px">
+                    <button class="btn ghost small" id="testBtn">测试连接</button>
+                    <span class="tiny" id="testResult">未测试</span>
+                </div>
+
+                <label class="checkline" style="margin-bottom:10px">
+                    <input type="checkbox" id="skipLicense">
+                    <span>调试：跳过授权校验（浏览器拿不到 openid，后端可能一直返回「无法识别用户」）</span>
+                </label>
+
+                <div class="divider"></div>
+                <div class="row between">
+                    <span class="tiny">本地记录 <span id="recCount">0</span> / 10 条</span>
+                    <button class="link-btn" id="clearRecords">清空记录</button>
+                </div>
+            </div>
+        </div>
+
+        <div class="card">
+            <div class="tiny" style="line-height:1.7">
+                阿岛养生日记 · 本草调理 v1.4 单页版<br>
+                本页是微信小程序的 Web 复刻，数据保存在浏览器本地，不会上传。
+            </div>
+        </div>
+    </section>
+
+    <nav class="tabbar">
+        <button class="tab-item on" data-view="analyze">自检</button>
+        <button class="tab-item" data-view="records">记录</button>
+        <button class="tab-item" data-view="me">我的</button>
+    </nav>
+</div>
+
+<div class="toast" id="toast"></div>
+<div class="modal-mask hidden" id="modalMask"></div>
+
+<script>
+(function () {
+'use strict';
+
+/* ============ 一、症状表 ============
+   与 utils/symptoms.js 完全一致：身体感受 10 类 65 条 + 体检指标 7 类 20 条 = 17 类 85 条。
+   在线时优先用后端 /api/catalog 下发的版本覆盖，失败就用这份离线兜底。 */
+const SECTION_BODY = '身体感受自检';
+const SECTION_EXAM = '体检指标自检';
+
+const GROUPS = [
+    { section: SECTION_BODY, name: '头部与五官', items: ['头昏脑沉','头部胀痛','眼睛干涩','眼睛疲劳','耳鸣耳闷','口干咽燥','注意力不集中'] },
+    { section: SECTION_BODY, name: '颈肩腰背', items: ['脖子僵硬','肩膀酸痛','肩背酸胀','腰部酸痛','腰骶酸胀','肌肉紧绷'] },
+    { section: SECTION_BODY, name: '胸口与呼吸', items: ['胸口发闷','两肋胀痛','心慌心跳','呼吸不顺','活动后容易气短','咳嗽痰多'] },
+    { section: SECTION_BODY, name: '脾胃与肠道', items: ['胃口不好','胃部胀满','饭后腹胀','打嗝反酸','恶心不适','排便困难','大便稀软','饭后容易犯困'] },
+    { section: SECTION_BODY, name: '情绪与压力', items: ['容易烦躁','心情低落','精神紧张','容易焦虑','压力过大','情绪波动时容易出现身体不适'] },
+    { section: SECTION_BODY, name: '腰腿与手脚', items: ['髋部臀部酸胀','膝盖不舒服','腿部酸沉','小腿酸胀','手脚麻木','手脚乏力','手脚冰凉','手脚发热'] },
+    { section: SECTION_BODY, name: '睡眠与精神', items: ['入睡困难','容易醒来','多梦易醒','早醒','睡醒仍疲倦','白天容易困','容易疲劳','精神不振'] },
+    { section: SECTION_BODY, name: '身体冷热与出汗', items: ['怕冷畏寒','容易燥热','容易出汗','夜间出汗','身体冷热不均'] },
+    { section: SECTION_BODY, name: '水液与排泄', items: ['早晨脸肿','腿脚浮肿','小便次数多','夜尿增多','排尿不畅'] },
+    { section: SECTION_BODY, name: '女性与男性健康', items: ['月经不规律','痛经','经前不适','更年期相关不适','男性精力下降','性功能困扰'] },
+    { section: SECTION_EXAM, name: '血压指标', items: ['血压偏高','血压偏低'] },
+    { section: SECTION_EXAM, name: '血脂指标', items: ['总胆固醇偏高','甘油三酯偏高','低密度脂蛋白偏高','高密度脂蛋白偏低'] },
+    { section: SECTION_EXAM, name: '血糖指标', items: ['空腹血糖偏高','餐后血糖偏高','糖化血红蛋白偏高'] },
+    { section: SECTION_EXAM, name: '肝胆指标', items: ['脂肪肝','转氨酶偏高','胆囊结石或息肉'] },
+    { section: SECTION_EXAM, name: '肾脏与尿酸指标', items: ['尿酸偏高','肌酐异常','尿蛋白异常'] },
+    { section: SECTION_EXAM, name: '体重与体型指标', items: ['BMI超标','腹型肥胖','体重过轻'] },
+    { section: SECTION_EXAM, name: '其他常见指标', items: ['骨密度偏低','血红蛋白偏低'] },
+];
+
+/* 症状名 → 所属板块。表只有 85 条，建一次索引常驻内存。
+   记录里只存症状名数组，展示时靠这张表反查板块，原逻辑如此。 */
+const SECTION_OF = (function () {
+    const m = {};
+    GROUPS.forEach((g) => g.items.forEach((s) => { m[s] = g.section; }));
+    return m;
+})();
+
+/** 把勾选的症状名拆成「身体感受」「体检指标」两块，各自保持勾选顺序。
+ *  认不出的名字归到身体感受：体检指标是固定 20 条的小集合，认不出基本就是感受类，
+ *  这样将来表里新增一条也不会把用户已选的内容显示丢了。 */
+function splitSelected(names) {
+    const body = [];
+    const exam = [];
+    (names || []).forEach((s) => {
+        if (SECTION_OF[s] === SECTION_EXAM) exam.push(s); else body.push(s);
+    });
+    return { body, exam };
+}
+
+/* ============ 二、演示模式的穴区表 ============
+   仅用于「演示模式」本地生成结果，字段结构对齐后端 /api/analyze 下发的 fixed/adjust：
+   { id, name, part, points, purpose }。
+   keys 是匹配用的症状关键词，命中越多排得越前；没有 keys 的是固定扶正穴区。
+
+   注意：这是示例文案，不是诊疗建议。演示模式下结果区顶部有明确提示。 */
+const PART_RANK = {
+    '头面部': 0,
+    '颈部': 1,   // 与后端 data::part_rank 一致：jingbu 单列在肩部之前
+    '肩部': 2,
+    '手臂部': 3,
+    '胸腹部': 4,
+    '腰背部': 5,
+    '腿足部': 6,
+};
+
+const REGIONS = [
+    { id: 'baihui',   name: '百会穴区',   part: '头面部', points: '百会、四神聪',       purpose: '头顶与头皮放松，缓解头部沉重感', keys: ['头昏','胀痛','注意力','精神不振','多梦','容易疲劳'] },
+    { id: 'yintang',  name: '印堂穴区',   part: '头面部', points: '印堂、攒竹',         purpose: '前额与眉心放松，缓解眼睛干涩疲劳', keys: ['眼睛','口干','注意力','入睡困难','头昏'] },
+    { id: 'taiyang',  name: '太阳穴区',   part: '头面部', points: '太阳、丝竹空',       purpose: '两侧颞部放松，缓解头部胀痛', keys: ['胀痛','眼睛疲劳','容易烦躁','头昏'] },
+    { id: 'jingbu',   name: '颈项穴区',   part: '颈部',   points: '风池、天柱',         purpose: '后颈与枕部放松，缓解脖子僵硬、转头不利', keys: ['脖子','头昏','耳鸣','肩背','肌肉紧绷'] },
+    { id: 'jianjing', name: '肩井穴区',   part: '肩部',   points: '肩井、天宗',         purpose: '肩背放松，缓解肩膀酸痛与肩背酸胀', keys: ['肩膀','肩背','脖子','肌肉紧绷','压力过大'] },
+    { id: 'quchi',    name: '曲池穴区',   part: '手臂部', points: '曲池、手三里',       purpose: '手臂外侧放松，缓解手臂酸胀', keys: ['手脚麻木','肌肉紧绷','容易燥热','夜间出汗'] },
+    { id: 'neiguan',  name: '内关穴区',   part: '手臂部', points: '内关、外关',         purpose: '前臂内侧放松，缓解心慌与胸口发闷', keys: ['心慌','胸口发闷','恶心','呼吸不顺','容易焦虑'] },
+    { id: 'hegu',     name: '合谷穴区',   part: '手臂部', points: '合谷、后溪',         purpose: '手部放松，缓解手部酸胀与头面部紧绷', keys: ['手脚麻木','手脚乏力','头部','口干'] },
+    { id: 'danzhong', name: '膻中穴区',   part: '胸腹部', points: '膻中、期门',         purpose: '胸前与两肋放松，缓解胸闷、两肋胀', keys: ['胸口发闷','两肋胀痛','心情低落','容易烦躁','活动后容易气短'] },
+    { id: 'zhongwan', name: '中脘穴区',   part: '胸腹部', points: '中脘、天枢',         purpose: '腹部放松，缓解胃部胀满、饭后腹胀', keys: ['胃口','胃部','饭后腹胀','打嗝','恶心','排便困难'] },
+    { id: 'guanyuan', name: '关元穴区',   part: '胸腹部', points: '关元、气海',         purpose: '下腹放松，日常温养下焦', keys: ['怕冷','夜尿','手脚冰凉','月经','痛经','小便次数多'] },
+    { id: 'pishu',    name: '脾俞穴区',   part: '腰背部', points: '脾俞、胃俞',         purpose: '背部中段放松，配合脾胃日常调养', keys: ['胃口','饭后容易犯困','大便稀软','容易疲劳','腿脚浮肿','肌肉紧绷'] },
+    { id: 'shenshu',  name: '肾俞穴区',   part: '腰背部', points: '肾俞、命门',         purpose: '腰部放松，缓解腰部酸痛与腰骶酸胀', keys: ['腰部','腰骶','夜尿','手脚冰凉','容易疲劳','耳鸣'] },
+    { id: 'baliao',   name: '八髎穴区',   part: '腰背部', points: '八髎、长强',         purpose: '骶部放松，缓解腰骶酸胀与经期不适', keys: ['腰骶','痛经','月经','排尿','膝盖'] },
+    { id: 'zusanli',  name: '足三里穴区', part: '腿足部', points: '足三里、上巨虚',     purpose: '小腿前侧放松，日常健脾常用', keys: ['胃口','饭后腹胀','容易疲劳','大便稀软','排便困难','白天容易困'] },
+    { id: 'sanyinjiao',name:'三阴交穴区', part: '腿足部', points: '三阴交、太溪',       purpose: '小腿内侧放松，日常调养常用', keys: ['月经','痛经','入睡困难','夜尿','腿脚浮肿','更年期'] },
+    { id: 'yinlingquan',name:'阴陵泉穴区',part: '腿足部', points: '阴陵泉、丰隆',       purpose: '小腿内侧放松，配合水湿日常调养', keys: ['早晨脸肿','腿脚浮肿','大便稀软','身体冷热不均'] },
+    { id: 'chengshan',name: '承山穴区',   part: '腿足部', points: '承山、委中',         purpose: '小腿后侧放松，缓解腿部酸沉、小腿酸胀', keys: ['腿部酸沉','小腿酸胀','膝盖','手脚乏力','髋部'] },
+    { id: 'taichong', name: '太冲穴区',   part: '腿足部', points: '太冲、行间',         purpose: '足背放松，缓解烦躁与情绪紧张', keys: ['容易烦躁','容易焦虑','精神紧张','心情低落','压力过大','经前不适'] },
+    { id: 'yongquan', name: '涌泉穴区',   part: '腿足部', points: '涌泉、然谷',         purpose: '足底放松，睡前常用', keys: ['入睡困难','多梦易醒','手脚发热','容易燥热','早醒'] },
+];
+
+/* 扶正固定 8 个：对应后端的 fixed，不参与择优，每次都出现 */
+const FIXED_IDS = ['baihui', 'jingbu', 'neiguan', 'zhongwan', 'guanyuan', 'shenshu', 'zusanli', 'sanyinjiao'];
+
+/* 症状类目 → 状态短语，用于拼 coreTitle（演示文案） */
+const GROUP_PHRASE = {
+    '头部与五官': '清阳不升',
+    '颈肩腰背': '经筋偏紧',
+    '胸口与呼吸': '气机不畅',
+    '脾胃与肠道': '脾胃偏弱',
+    '情绪与压力': '肝气偏郁',
+    '腰腿与手脚': '下焦偏虚',
+    '睡眠与精神': '心神偏扰',
+    '身体冷热与出汗': '营卫不调',
+    '水液与排泄': '水湿偏停',
+    '女性与男性健康': '冲任失调',
+};
+
+/* 类目 → 建议 / 食疗（演示文案，均为日常起居与饮食参考） */
+const GROUP_ADVICE = {
+    '脾胃与肠道': '三餐定时定量，少吃生冷和冰饮，饭后散步十分钟。',
+    '水液与排泄': '白天足量饮水，晚上八点后少喝，睡前一小时抬高双腿十分钟。',
+    '睡眠与精神': '睡前一小时放下手机，用温水泡脚十五分钟，固定起床时间。',
+    '情绪与压力': '每天留十分钟做缓慢深呼吸，把当天的压力写下来再合上。',
+    '颈肩腰背': '每小时起身活动颈肩，屏幕抬到平视高度，久坐时垫个靠腰。',
+    '腰腿与手脚': '避免久站久坐，睡前从小腿往大腿方向轻推五分钟。',
+    '头部与五官': '每用眼四十分钟远眺二十秒，室内保持通风与合适湿度。',
+    '身体冷热与出汗': '按天气增减衣物，出汗后及时擦干换衣，避免直接吹风。',
+    '女性与男性健康': '经期注意保暖，少碰冷饮，作息尽量规律。',
+    '胸口与呼吸': '避免长时间含胸驼背，每天做三组扩胸与深呼吸。',
+};
+const GROUP_FOOD = {
+    '脾胃与肠道': '山药小米粥：山药 100g、小米 50g，煮至软烂，早餐温热食用。',
+    '水液与排泄': '赤小豆薏米水：赤小豆 30g、薏米 30g，煮水代茶，每周三到四次。',
+    '睡眠与精神': '百合莲子羹：干百合 10g、莲子 15g，小火炖三十分钟，睡前一小碗。',
+    '情绪与压力': '玫瑰花陈皮茶：玫瑰花五朵、陈皮 3g，沸水冲泡，午后饮用。',
+    '腰腿与手脚': '黑豆核桃糊：黑豆 30g、核桃仁 15g，打糊温热食用，每周三次。',
+    '头部与五官': '菊花枸杞茶：菊花五朵、枸杞十粒，沸水冲泡，用眼多时饮用。',
+};
+
+/* ============ 三、存储 ============
+   localStorage 替代 wx.setStorageSync。记录**只留最近 10 条**（产品决定）。
+   小程序记录里只存图片的 cloud fileID，浏览器没有对象存储可换临时链接，
+   所以这里存一张压缩后的小图（720px/q0.6，约 30~60KB）；10 条合计几百 KB，
+   仍在 localStorage 常见的 5MB 配额内。写不下时逐级丢弃最旧的记录再重试，
+   而不是整批失败——刚分析完的那条必须在库里。 */
+const REC_KEY = 'tcm.web.records.v1';
+const CFG_KEY = 'tcm.web.config.v1';
+const LIC_KEY = 'tcm.web.license.v1';
+const MAX_RECORDS = 10;
+
+const ls = {
+    get(key, def) {
+        try {
+            const raw = localStorage.getItem(key);
+            return raw ? JSON.parse(raw) : def;
+        } catch (e) { return def; }
+    },
+    set(key, val) {
+        localStorage.setItem(key, JSON.stringify(val));
+    },
+};
+
+function allRecords() {
+    const list = ls.get(REC_KEY, []);
+    return Array.isArray(list) ? list : [];
+}
+
+/** 写入全部记录，超配额时按 0.7 比例丢弃最旧的再试，最多 12 轮。
+ *  返回 { kept, dropped }：dropped 是**因为写不下被动丢弃**的条数，
+ *  「只留最近 10 条」的例行淘汰不计入，那属于预期行为，不该惊动用户。 */
+function saveRecords(list) {
+    let items = list.slice(0, MAX_RECORDS);
+    const base = items.length;
+    for (let guard = 0; guard < 12; guard += 1) {
+        try {
+            ls.set(REC_KEY, items);
+            return { kept: items.length, dropped: base - items.length };
+        } catch (e) {
+            if (items.length <= 1) return { kept: 0, dropped: base };
+            items = items.slice(0, Math.max(1, Math.floor(items.length * 0.7)));
+        }
+    }
+    return { kept: 0, dropped: base };
+}
+
+function addRecord(rec) {
+    const list = allRecords();
+    const item = Object.assign({ id: Date.now() + '-' + Math.floor(Math.random() * 1000) }, rec);
+    list.unshift(item);
+    const res = saveRecords(list);
+    item.dropped = res.dropped;
+    return item;
+}
+
+function removeRecord(id) {
+    saveRecords(allRecords().filter((r) => r.id !== id));
+}
+
+/* ============ 四、配置与后端调用 ============ */
+const DEFAULT_CFG = {
+    mode: 'demo',  // demo | api
+    baseUrl: 'https://tcm-cloud-361216-8-1552929097.sh.run.tcloudbase.com',
+    skipLicense: true,
+};
+
+let cfg = Object.assign({}, DEFAULT_CFG, ls.get(CFG_KEY, {}));
+function saveCfg() { ls.set(CFG_KEY, cfg); }
+
+function baseUrl() { return (cfg.baseUrl || '').replace(/\/+$/, ''); }
+
+/** fetch 封装：带超时、统一抛错。浏览器没有 callContainer，只有这一条路。 */
+function request(path, opts) {
+    const o = opts || {};
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), o.timeout || 15000);
+    return fetch(baseUrl() + path, {
+        method: o.method || 'GET',
+        headers: o.body ? { 'content-type': 'application/json' } : undefined,
+        body: o.body ? JSON.stringify(o.body) : undefined,
+        signal: ctrl.signal,
+    }).then((res) => res.json().catch(() => ({ ok: false, error: 'HTTP ' + res.status })))
+      .catch((e) => {
+          const aborted = e && e.name === 'AbortError';
+          throw { errMsg: aborted ? '请求超时' : ('网络错误：' + (e && e.message || e)) };
+      })
+      .finally(() => clearTimeout(timer));
+}
+
+const api = {
+    health: () => request('/api/health', { timeout: 8000 }),
+    catalog: () => request('/api/catalog'),
+    licenseStatus: () => request('/api/license/status'),
+    // 核销是一次性语义：不能重试。超时只说明响应没回来，请求可能已经成功，
+    // 重试会撞上「已被使用」，表现为「余额加了、界面说失败」。
+    licenseClaim: (code) => request('/api/license/claim', {
+        method: 'POST', body: { code }, timeout: 20000,
+    }),
+    analyzeSubmit: (payload) => request('/api/analyze/submit', {
+        method: 'POST', body: payload, timeout: 20000,
+    }),
+    analyzeStatus: (taskId) => request('/api/analyze/status?taskId=' + encodeURIComponent(taskId)),
+};
+
+/* ============ 五、小工具 ============ */
+const $ = (id) => document.getElementById(id);
+
+function esc(s) {
+    return String(s == null ? '' : s)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+}
+
+function fmtTime(ts) {
+    const d = new Date(ts);
+    const p = (n) => (n < 10 ? '0' + n : '' + n);
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+}
+
+let toastTimer = null;
+function toast(text, ms) {
+    const el = $('toast');
+    el.textContent = text;
+    el.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('show'), ms || 1800);
+}
+
+/** 弹窗，语义对齐 wx.showModal：返回 Promise<{confirm, content}> */
+function modal(opt) {
+    return new Promise((resolve) => {
+        const mask = $('modalMask');
+        const hasCancel = !!opt.cancelText;
+        mask.innerHTML =
+            '<div class="modal">' +
+                '<div class="modal-title">' + esc(opt.title || '提示') + '</div>' +
+                '<div class="modal-body">' + esc(opt.content || '') + '</div>' +
+                (opt.input ? '<input class="input modal-input" id="modalInput" placeholder="' + esc(opt.placeholder || '') + '">' : '') +
+                '<div class="modal-actions">' +
+                    (hasCancel ? '<button class="btn plain" data-act="cancel">' + esc(opt.cancelText) + '</button>' : '') +
+                    '<button class="btn ' + (opt.danger ? 'danger' : '') + '" data-act="ok">' + esc(opt.confirmText || '好') + '</button>' +
+                '</div>' +
+            '</div>';
+        mask.classList.remove('hidden');
+        const inputEl = $('modalInput');
+        if (inputEl) setTimeout(() => inputEl.focus(), 60);
+
+        const done = (confirm) => {
+            const val = inputEl ? inputEl.value : '';
+            mask.classList.add('hidden');
+            mask.innerHTML = '';
+            resolve({ confirm, content: val });
+        };
+        mask.querySelector('[data-act="ok"]').onclick = () => done(true);
+        const c = mask.querySelector('[data-act="cancel"]');
+        if (c) c.onclick = () => done(false);
+        mask.onclick = (e) => { if (e.target === mask) done(false); };
+    });
+}
+
+/* ============ 六、状态 ============ */
+const state = {
+    view: 'analyze',
+    activeTab: 'body',
+    selected: [],          // 症状名，保持勾选顺序
+    notes: '',
+    imageFull: '',         // 送去分析的压缩图（dataURL，1280px/q0.72）
+    imageThumb: '',        // 存进记录的小图（720px/q0.6）
+    busy: false,
+    percent: 0,
+    progress: '分析中…',
+    elapsed: 0,
+    result: null,
+    demoResult: false,
+    timer: null,
+    taskId: '',
+};
+
+/* ============ 七、渲染：症状面板 ============ */
+function chipHtml(name, on) {
+    return '<button class="chip' + (on ? ' on' : '') + '" data-sym="' + esc(name) + '">' + esc(name) + '</button>';
+}
+
+function renderSymptoms() {
+    const bodyGroups = GROUPS.filter((g) => g.section === SECTION_BODY);
+    const examGroups = GROUPS.filter((g) => g.section === SECTION_EXAM);
+    const sel = {};
+    state.selected.forEach((s) => { sel[s] = true; });
+
+    const build = (groups) => groups.map((g) =>
+        '<div class="sym-group">' +
+            '<div class="sym-cat">' + esc(g.name) + '</div>' +
+            '<div class="row wrap">' + g.items.map((s) => chipHtml(s, !!sel[s])).join('') + '</div>' +
+        '</div>'
+    ).join('');
+
+    $('panelBody').innerHTML = build(bodyGroups);
+    $('panelExam').innerHTML = build(examGroups);
+    refreshCounts();
+}
+
+/** 角标 = 各块已选条数。切成 tab 后另一块看不见，角标是这个信息唯一的出口。 */
+function refreshCounts() {
+    const sp = splitSelected(state.selected);
+    $('selCount').textContent = state.selected.length;
+    setBadge('badgeBody', sp.body.length);
+    setBadge('badgeExam', sp.exam.length);
+    setBadge('badgeNotes', state.notes.length);
+}
+
+function setBadge(id, n) {
+    const el = $(id);
+    el.textContent = n;
+    el.classList.toggle('hidden', !n);
+}
+
+/* 症状点击用事件委托：85 个 chip 各自绑事件在小屏上没必要，且重渲染后不用重绑 */
+function onChipClick(e) {
+    const btn = e.target.closest('.chip');
+    if (!btn) return;
+    const name = btn.dataset.sym;
+    const idx = state.selected.indexOf(name);
+    if (idx >= 0) state.selected.splice(idx, 1); else state.selected.push(name);
+    btn.classList.toggle('on', idx < 0);
+    refreshCounts();
+}
+
+/* ============ 八、切换三个标签页 ============ */
+function switchSubTab(tab) {
+    if (!tab || tab === state.activeTab) return;
+    state.activeTab = tab;
+    document.querySelectorAll('.tabs .tab').forEach((el) => {
+        el.classList.toggle('on', el.dataset.tab === tab);
+    });
+    $('panelBody').classList.toggle('hidden', tab !== 'body');
+    $('panelExam').classList.toggle('hidden', tab !== 'exam');
+    $('panelNotes').classList.toggle('hidden', tab !== 'notes');
+}
+
+/* ============ 九、选图与压缩 ============
+   小程序是 chooseMedia → compressImage(65)。Web 走 file input，用 canvas 重采样，
+   效果等价且可控：分析用 1280px/q0.72，存记录用 720px/q0.6。 */
+function readFile(file) {
+    return new Promise((resolve, reject) => {
+        const r = new FileReader();
+        r.onload = () => resolve(r.result);
+        r.onerror = reject;
+        r.readAsDataURL(file);
+    });
+}
+
+function shrink(dataUrl, maxSide, quality) {
+    return new Promise((resolve) => {
+        const img = new Image();
+        img.onload = () => {
+            let w = img.naturalWidth;
+            let h = img.naturalHeight;
+            const scale = Math.min(1, maxSide / Math.max(w, h));
+            w = Math.max(1, Math.round(w * scale));
+            h = Math.max(1, Math.round(h * scale));
+            const c = document.createElement('canvas');
+            c.width = w;
+            c.height = h;
+            c.getContext('2d').drawImage(img, 0, 0, w, h);
+            resolve(c.toDataURL('image/jpeg', quality));
+        };
+        // 个别格式解不开就退回原图，不让整个流程失败
+        img.onerror = () => resolve(dataUrl);
+        img.src = dataUrl;
+    });
+}
+
+async function pickImage(file) {
+    if (!file) return;
+    if (!/^image\//.test(file.type)) { toast('请选择图片文件'); return; }
+    toast('处理照片…', 900);
+    const raw = await readFile(file);
+    const full = await shrink(raw, 1280, 0.72);
+    const thumb = await shrink(raw, 720, 0.6);
+    state.imageFull = full;
+    state.imageThumb = thumb;
+    $('previewImg').src = full;
+    $('previewWrap').classList.remove('hidden');
+    $('uploadBox').classList.add('hidden');
+}
+
+/* ============ 十、演示模式的本地分析 ============
+   没有后端时的完整闭环：进度条、阶段文案、结果六块，全部按真实字段结构产出。
+   结果区顶部会挂一条「演示数据」提示，不允许被误当成真实分析。 */
+function pickGroups() {
+    // 按选中症状落在哪个类目上计数，取前两名作为「状态」来源
+    const count = {};
+    GROUPS.forEach((g) => {
+        (g.items || []).forEach((s) => {
+            if (state.selected.indexOf(s) >= 0) count[g.name] = (count[g.name] || 0) + 1;
+        });
+    });
+    return Object.keys(count)
+        .filter((k) => GROUP_PHRASE[k])
+        .sort((a, b) => count[b] - count[a])
+        .slice(0, 2);
+}
+
+function mockRegions() {
+    const text = state.selected.join(' ') + ' ' + state.notes;
+    const scored = REGIONS
+        .filter((r) => FIXED_IDS.indexOf(r.id) < 0)
+        .map((r) => {
+            let score = 0;
+            (r.keys || []).forEach((k) => { if (text.indexOf(k) >= 0) score += 1; });
+            return { r, score };
+        })
+        .filter((x) => x.score > 0)
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 6);
+
+    return {
+        fixed: REGIONS.filter((r) => FIXED_IDS.indexOf(r.id) >= 0),
+        adjust: scored.map((x) => x.r),
+    };
+}
+
+function buildMockResult() {
+    const groups = pickGroups();
+    const coreTitle = groups.length
+        ? groups.map((g) => GROUP_PHRASE[g]).join('，')
+        : '状态平和，日常调养';
+
+    const sp = splitSelected(state.selected);
+    const titles = GROUPS.filter((g) => g.items.some((s) => state.selected.indexOf(s) >= 0)).map((g) => g.name);
+
+    const tongueAnalysis = state.imageFull
+        ? '（演示文案，未对照片做真实识别）示例：舌体大小适中，舌色偏淡，舌边可见轻微齿痕，舌苔薄白略润。'
+        : '（演示文案）本次未上传照片，仅按勾选的症状生成示例结果。真实模式下舌象段落由模型根据照片生成。';
+
+    const symptomAnalysis = state.selected.length
+        ? '共勾选 ' + state.selected.length + ' 项，其中身体感受 ' + sp.body.length + ' 项、体检指标 ' + sp.exam.length + ' 项' +
+          (titles.length ? '，主要分布在「' + titles.slice(0, 3).join('」「') + '」。' : '。') +
+          (state.notes ? '补充说明已记录：' + state.notes.slice(0, 40) + (state.notes.length > 40 ? '…' : '') : '')
+        : '未勾选具体症状，仅根据照片生成示例结果。建议补选身体感受，结果会更有针对性。';
+
+    const advices = ['每天按揉推荐穴区各一到两分钟，以酸胀但能耐受为度。'];
+    groups.forEach((g) => { if (GROUP_ADVICE[g]) advices.push(GROUP_ADVICE[g]); });
+    advices.push('每周三次快走或八段锦，微微出汗即可。');
+
+    const foods = groups.map((g) => GROUP_FOOD[g]).filter(Boolean);
+    const { fixed, adjust } = mockRegions();
+
+    return {
+        coreTitle,
+        tongueAnalysis,
+        symptomAnalysis,
+        advice: advices.join('\n'),
+        foodText: foods.length ? foods.join('\n') : '',
+        fixed,
+        adjust,
+        summary: { droppedCount: 0 },
+    };
+}
+
+/** 演示模式的进度动画：阶段文案与百分比对齐真实后端的阶段划分 */
+function runDemoAnalysis() {
+    const stages = [
+        { at: 0,    pct: 3,  text: '正在上传舌象…' },
+        { at: 700,  pct: 9,  text: '已提交，正在排队' },
+        { at: 1600, pct: 24, text: '识别舌象…' },
+        { at: 2900, pct: 46, text: '归纳身体感受…' },
+        { at: 4300, pct: 68, text: '匹配穴区…' },
+        { at: 5600, pct: 86, text: '整理调理建议…' },
+        { at: 6800, pct: 100, text: '完成' },
+    ];
+    const start = Date.now();
+    return new Promise((resolve) => {
+        const tick = () => {
+            const t = Date.now() - start;
+            let cur = stages[0];
+            stages.forEach((s) => { if (t >= s.at) cur = s; });
+            setProgress(cur.text, cur.pct, Math.round(t / 1000));
+            if (t >= stages[stages.length - 1].at) {
+                resolve(buildMockResult());
+                return;
+            }
+            state.timer = setTimeout(tick, 120);
+        };
+        tick();
+    });
+}
+
+/* ============ 十一、真实后端：提交 + 轮询 ============
+   与小程序同样的策略：先 submit 拿 taskId，再按已用时间逐级放慢轮询
+   （30~60 秒的分析全程 1.5 秒一次纯属浪费）。 */
+const POLL_FAST = 1500;
+const POLL_SLOW = 3000;
+const POLL_LAZY = 5000;
+const MAX_WAIT_SEC = 300;
+
+function pollDelay(elapsed) {
+    if (elapsed < 20) return POLL_FAST;
+    if (elapsed < 60) return POLL_SLOW;
+    return POLL_LAZY;
+}
+
+function runApiAnalysis() {
+    // 浏览器没有对象存储，照片以 base64 随请求发送；后端若不支持会退回纯文字分析。
+    const payload = {
+        symptoms: state.selected,
+        notes: state.notes,
+        imageUrl: '',
+        imageBase64: state.imageFull ? state.imageFull.split(',')[1] : '',
+        imageMime: 'image/jpeg',
+    };
+    setProgress('正在上传舌象…', 2, 0);
+
+    return api.analyzeSubmit(payload).then((j) => {
+        if (!j || !j.ok) {
+            if (j && j.code === 'busy') {
+                throw { title: '当前人数较多', content: (j.error || '请稍后再试') + '\n\n本次未扣除次数，稍后再点即可。' };
+            }
+            if (j && j.code === 'empty') {
+                throw { title: '内容不足', content: j.error || '请上传舌象照片，或勾选症状、填写自述后再提交' };
+            }
+            throw { title: '提交失败', content: (j && j.error) || '无法提交分析任务，请重试' };
+        }
+        if (j.reused) toast('已有分析在进行中');
+        setProgress('已提交，正在排队', 6, 0);
+        return pollTask(j.taskId);
+    });
+}
+
+function pollTask(taskId) {
+    state.taskId = taskId;
+    return new Promise((resolve, reject) => {
+        const step = () => {
+            api.analyzeStatus(taskId).then((j) => {
+                if (!j || !j.ok) {
+                    reject({ title: '查询失败', content: (j && j.error) || '任务已失效，请重新发起分析' });
+                    return;
+                }
+                const text = (j.status === 'queued' && j.queuePosition > 0)
+                    ? '排队中，前面还有 ' + j.queuePosition + ' 个'
+                    : (j.stageText || '处理中');
+                setProgress(text, j.percent || 0, j.elapsed || 0);
+
+                if (j.status === 'done') { resolve(j); return; }
+                if (j.status === 'failed') {
+                    reject({ title: '分析未成功', content: (j.error || '分析失败，请重试') + (j.refunded ? '\n（本次次数已退回）' : '') });
+                    return;
+                }
+                if ((j.elapsed || 0) >= MAX_WAIT_SEC) {
+                    // 停下来但不放弃：任务还在后台跑，次数不退，用户可稍后在记录页找结果
+                    reject({
+                        title: '仍在处理',
+                        content: '当前分析人数较多，任务还在后台排队或处理中，本次未失败、次数未退回。\n\n可稍后在「记录」页查看。若最终失败，次数会自动退回。',
+                        soft: true,
+                    });
+                    return;
+                }
+                state.timer = setTimeout(step, pollDelay(j.elapsed || 0));
+            }).catch((e) => {
+                reject({ title: '查询中断', content: '连不上后端，请检查网络后重新发起分析。\n' + ((e && e.errMsg) || '') });
+            });
+        };
+        step();
+    });
+}
+
+/* ============ 十二、进度与按钮状态 ============ */
+function setProgress(text, pct, elapsed) {
+    state.progress = text;
+    state.percent = pct;
+    state.elapsed = elapsed || 0;
+    $('taskText').textContent = text;
+    $('taskPct').textContent = pct;
+    $('taskFill').style.width = Math.max(0, Math.min(100, pct)) + '%';
+    $('taskElapsed').textContent = elapsed ? ' · 已 ' + elapsed + 's' : '';
+    $('taskProgress').classList.remove('hidden');
+}
+
+function setBusy(busy) {
+    state.busy = busy;
+    const btn = $('analyzeBtn');
+    btn.disabled = busy;
+    btn.textContent = busy ? '分析中…' : '开始分析';
+    if (!busy) {
+        setTimeout(() => {
+            if (!state.busy) $('taskProgress').classList.add('hidden');
+        }, 600);
+    }
+}
+
+/* ============ 十三、合并穴区 ============
+   后端返回的 fixed / adjust 是**生成机制**的分法（扶正固定 8 个，调理动态生成），
+   对用户没有意义——用户只需要「从上到下该按哪些地方」。所以合并成一个列表按部位排。
+   两段各自已有序，用稳定排序归并，不会打乱同部位内的相对次序。 */
+function partRank(item) {
+    if (item.id === 'jingbu') return 1;
+    const r = PART_RANK[item.part];
+    return r === undefined ? 99 : r;
+}
+
+function mergeRegions(fixed, adjust) {
+    return (fixed || []).concat(adjust || []).slice().sort((a, b) => partRank(a) - partRank(b));
+}
+
+/* ============ 十四、开始分析 ============ */
+async function startAnalyze() {
+    if (state.busy) return;
+    if (!state.imageFull) { toast('请先上传舌象照片'); return; }
+    if (cfg.mode === 'api' && !baseUrl()) {
+        await modal({ title: '未配置后端', content: '请到「我的 → 高级设置」填写后端地址，或切回演示模式。' });
+        return;
+    }
+
+    // 授权校验：演示模式走本地次数，真实模式查后端
+    if (!(cfg.mode === 'api' && cfg.skipLicense)) {
+        const lic = await checkLicense();
+        if (!lic.pass) return;
+    }
+
+    setBusy(true);
+    state.result = null;
+    $('resultWrap').classList.add('hidden');
+    state.demoResult = cfg.mode !== 'api';
+
+    try {
+        let result;
+        if (cfg.mode === 'api') {
+            const j = await runApiAnalysis();
+            // 后端把结果包在任务对象里，字段与演示模式一致
+            result = j.result || null;
+            if (j.remaining != null) toast('剩余 ' + j.remaining + ' 次');
+            if (!result) throw { title: '分析未成功', content: '任务已完成但没拿到结果，请重新分析' };
+        } else {
+            result = await runDemoAnalysis();
+        }
+        finish(result);
+    } catch (e) {
+        setBusy(false);
+        clearTimeout(state.timer);
+        if (!e || !e.title) {
+            await modal({
+                title: '连接失败',
+                content: '连不上后端，请检查网络或后端地址后重试。\n' + ((e && (e.errMsg || e.message)) || ''),
+            });
+            return;
+        }
+        await modal({ title: e.title, content: e.content, confirmText: '好' });
+    }
+}
+
+/** 授权校验。返回 {pass}。演示模式下用本地次数（默认 3 次，充值 +5）。 */
+async function checkLicense() {
+    if (cfg.mode !== 'api') {
+        const lic = ls.get(LIC_KEY, { remaining: 3 });
+        if ((lic.remaining || 0) <= 0) {
+            await modal({
+                title: '次数已用完',
+                content: '可用次数已用完，请到「我的」页点「充值」输入授权码后再试。',
+            });
+            return { pass: false };
+        }
+        return { pass: true };
+    }
+    try {
+        const j = await api.licenseStatus();
+        if (!j || !j.ok) {
+            await modal({ title: '授权校验失败', content: (j && j.error) || '无法读取授权状态，请稍后重试' });
+            return { pass: false };
+        }
+        if (j.review) return { pass: true };
+        if (!j.bound) {
+            await modal({
+                title: '需要充值',
+                content: '尚未充值次数，请先在「我的」页点「充值」输入授权码；没有授权码请联系管理员购买。',
+            });
+            return { pass: false };
+        }
+        if ((j.remaining || 0) <= 0) {
+            await modal({ title: '次数已用完', content: '可用次数已用完，请到「我的」页充值后再试。' });
+            return { pass: false };
+        }
+        return { pass: true };
+    } catch (e) {
+        await modal({ title: '授权校验失败', content: (e && e.errMsg) || '无法连接后端，请检查网络后重试' });
+        return { pass: false };
+    }
+}
+
+/* 扣一次额度（只在真正跑完分析后扣，失败不扣） */
+function consumeLicense() {
+    if (cfg.mode === 'api') return;
+    const lic = ls.get(LIC_KEY, { remaining: 3 });
+    lic.remaining = Math.max(0, (lic.remaining || 0) - 1);
+    ls.set(LIC_KEY, lic);
+    renderQuota();
+}
+
+/* ============ 十五、结果落地 ============ */
+function finish(result) {
+    const regions = mergeRegions(result.fixed, result.adjust);
+
+    // 存记录是「顺手做的事」，不能让它挡住结果渲染：写满时异常也要先把结果画出来，
+    // 否则用户看到空白页、次数却已经扣了。
+    let saved = null;
+    try {
+        saved = addRecord({
+            time: Date.now(),
+            coreTitle: result.coreTitle || '',
+            tongueAnalysis: result.tongueAnalysis || '',
+            symptomAnalysis: result.symptomAnalysis || '',
+            advice: result.advice || '',
+            foodText: result.foodText || '',
+            fixed: (result.fixed || []).map(snapRegion),
+            adjust: (result.adjust || []).map(snapRegion),
+            symptoms: state.selected.slice(),
+            notes: state.notes,
+            image: state.imageThumb,
+            demo: state.demoResult,
+        });
+    } catch (e) {
+        console.warn('[record] 本地记录保存失败（不影响本次结果）', e);
+    }
+
+    state.result = Object.assign({}, result, { regions });
+    state.percent = 100;
+    setProgress('完成', 100, state.elapsed);
+    renderResult();
+    setBusy(false);
+
+    if (state.demoResult) consumeLicense();
+    else renderQuota();
+
+    if (saved && saved.dropped) {
+        toast('存储空间不足，清理了较早的 ' + saved.dropped + ' 条', 2500);
+    }
+
+    // 结果出来就滚过去：表单占两屏多，不滚的话用户看到进度条消失、按钮恢复可点，
+    // 会以为「没出结果」
+    setTimeout(() => {
+        $('resultWrap').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 120);
+
+    renderRecords();
+}
+
+/** 记录里存快照字段，展开写死，避免以后改表篡改历史 */
+function snapRegion(i) {
+    return {
+        id: i.id, name: i.name, part: i.part,
+        points: i.points, purpose: i.purpose,
+    };
+}
+
+function renderResult() {
+    const r = state.result;
+    if (!r) { $('resultWrap').classList.add('hidden'); return; }
+
+    const demoNote = state.demoResult
+        ? '<div class="demo-note"><span>·</span><span><b>演示模式</b>：以下结果为本地示例数据，未上传照片、未调用模型，仅用于验证页面与交互。</span></div>'
+        : '';
+
+    const regionsHtml = r.regions.length
+        ? r.regions.map((it) =>
+            '<div class="region">' +
+                '<div class="row between"><div class="region-name">' + esc(it.name) + '</div>' +
+                '<div class="part-tag">' + esc(it.part) + '</div></div>' +
+                '<div class="region-purpose">' + esc(it.purpose) + '</div>' +
+                '<div class="region-points">穴位：' + esc(it.points) + '</div>' +
+            '</div>').join('')
+        : '<div class="empty">本次未选出穴区</div>';
+
+    $('resultWrap').innerHTML =
+        demoNote +
+        '<div class="card core-card">' +
+            '<div class="card-title">身体状态</div>' +
+            '<div class="core-title">' + esc(r.coreTitle) + '</div>' +
+        '</div>' +
+        '<div class="card">' +
+            '<div class="card-title">舌象分析</div>' +
+            '<div class="body-text">' + esc(r.tongueAnalysis) + '</div>' +
+            '<div class="divider"></div>' +
+            '<div class="card-title">体质分析</div>' +
+            '<div class="body-text">' + esc(r.symptomAnalysis) + '</div>' +
+            '<div class="divider"></div>' +
+            '<div class="card-title">调理建议</div>' +
+            '<div class="body-text">' + esc(r.advice) + '</div>' +
+        '</div>' +
+        '<div class="card">' +
+            '<div class="card-title">推荐穴区（' + r.regions.length + '）</div>' + regionsHtml +
+        '</div>' +
+        (r.foodText
+            ? '<div class="card"><div class="card-title">食疗方</div><div class="body-text">' + esc(r.foodText) + '</div></div>'
+            : '');
+    $('resultWrap').classList.remove('hidden');
+}
+
+/* ============ 十六、记录页 ============ */
+const expanded = {};
+
+function renderRecords() {
+    const list = allRecords();
+    $('recCount').textContent = list.length;
+
+    if (!list.length) {
+        $('recordsList').innerHTML = '<div class="empty">还没有分析记录。先去「自检」页选一张舌象照片。</div>';
+        return;
+    }
+
+    $('recordsList').innerHTML = list.map((r) => {
+        const sp = splitSelected(r.symptoms);
+        const open = !!expanded[r.id];
+        const regions = (r.fixed || []).concat(r.adjust || []);
+
+        const detail = open ? (
+            '<div class="rec-detail">' +
+                '<div class="divider"></div>' +
+
+                '<div class="rec-sec-title">舌象</div>' +
+                (r.image
+                    ? '<img class="rec-img" src="' + r.image + '" alt="舌象照片">'
+                    : '<div class="tiny">未保存照片</div>') +
+
+                '<div class="rec-sec-title">身体感受' + (sp.body.length ? '<span class="rec-cnt"> ' + sp.body.length + '</span>' : '') + '</div>' +
+                '<div class="body-text' + (sp.body.length ? '' : ' rec-none') + '">' + esc(sp.body.join('、') || '未勾选') + '</div>' +
+
+                '<div class="rec-sec-title">体检指标' + (sp.exam.length ? '<span class="rec-cnt"> ' + sp.exam.length + '</span>' : '') + '</div>' +
+                '<div class="body-text' + (sp.exam.length ? '' : ' rec-none') + '">' + esc(sp.exam.join('、') || '未勾选') + '</div>' +
+
+                '<div class="rec-sec-title">补充说明</div>' +
+                '<div class="body-text' + (r.notes ? '' : ' rec-none') + '">' + esc(r.notes || '未填写') + '</div>' +
+
+                '<div class="divider"></div>' +
+                '<div class="rec-sec-title">身体状态</div>' +
+                '<div class="rec-core">' + esc(r.coreTitle) + '</div>' +
+
+                '<div class="rec-sec-title">舌象分析</div><div class="body-text">' + esc(r.tongueAnalysis) + '</div>' +
+                '<div class="rec-sec-title">体质分析</div><div class="body-text">' + esc(r.symptomAnalysis) + '</div>' +
+                '<div class="rec-sec-title">调理建议</div><div class="body-text">' + esc(r.advice) + '</div>' +
+
+                '<div class="rec-sec-title">推荐穴区（' + regions.length + '）</div>' +
+                regions.map((it) =>
+                    '<div class="rec-region">' +
+                        '<div class="row between"><div class="region-name">' + esc(it.name) + '</div>' +
+                        '<div class="rec-rpart">' + esc(it.part) + '</div></div>' +
+                        '<div class="region-purpose">' + esc(it.purpose) + '</div>' +
+                        (it.points ? '<div class="region-points">穴位：' + esc(it.points) + '</div>' : '') +
+                    '</div>').join('') +
+
+                (r.foodText ? '<div class="rec-sec-title">食疗方</div><div class="body-text">' + esc(r.foodText) + '</div>' : '') +
+
+                (r.demo ? '<div class="demo-note" style="margin-top:12px"><span>·</span><span>这条记录来自演示模式，为示例数据。</span></div>' : '') +
+
+                '<button class="del" data-del="' + r.id + '">删除这条记录</button>' +
+            '</div>'
+        ) : '';
+
+        return '<div class="card record">' +
+            '<div class="row between">' +
+                '<div class="rec-head" data-toggle="' + r.id + '">' +
+                    '<div class="rec-date">' + fmtTime(r.time) + '</div>' +
+                    '<div class="rec-title">' + esc(r.coreTitle || '未记录身体状态') + '</div>' +
+                '</div>' +
+                '<div class="rec-arrow" data-toggle="' + r.id + '">' + (open ? '收起' : '详情') + '</div>' +
+            '</div>' +
+            detail +
+        '</div>';
+    }).join('');
+}
+
+async function onRecordsClick(e) {
+    const tg = e.target.closest('[data-toggle]');
+    if (tg) {
+        const id = tg.dataset.toggle;
+        expanded[id] = !expanded[id];
+        renderRecords();
+        return;
+    }
+    const del = e.target.closest('[data-del]');
+    if (del) {
+        const id = del.dataset.del;
+        const res = await modal({
+            title: '删除记录',
+            content: '确定删除这条分析记录吗？删除后无法恢复。',
+            cancelText: '取消',
+            confirmText: '删除',
+            danger: true,
+        });
+        if (res.confirm) {
+            removeRecord(id);
+            delete expanded[id];
+            renderRecords();
+            toast('已删除');
+        }
+    }
+}
+
+/* ============ 十七、我的页 ============ */
+function renderQuota() {
+    const el = $('quotaNum');
+    const sub = $('quotaSub');
+
+    if (cfg.mode === 'api') {
+        // 真实模式：查不到时显示「—」而不是 0，避免把「查不到」误读成「没次数」
+        api.licenseStatus().then((j) => {
+            if (j && j.ok) {
+                const left = j.remaining || 0;
+                el.textContent = left;
+                el.classList.toggle('zero', left <= 0);
+                sub.textContent = left > 0 ? '' : '次数已用完，充值后可继续分析';
+                sub.classList.toggle('warn', left <= 0);
+            } else {
+                el.textContent = '—';
+                sub.textContent = ((j && j.error) || '查询失败') + '（点击数字重试）';
+                sub.classList.add('warn');
+            }
+            $('rechargeHint').textContent = '';
+        }).catch((e) => {
+            el.textContent = '—';
+            sub.textContent = ((e && e.errMsg) || '网络异常') + '（点击数字重试）';
+            sub.classList.add('warn');
+        });
+        return;
+    }
+
+    const lic = ls.get(LIC_KEY, { remaining: 3 });
+    const left = lic.remaining || 0;
+    el.textContent = left;
+    el.classList.toggle('zero', left <= 0);
+    sub.textContent = left > 0 ? '' : '次数已用完，充值后可继续分析';
+    sub.classList.toggle('warn', left <= 0);
+    $('rechargeHint').textContent = '演示模式：任意 16 位字符即可充值 5 次';
+}
+
+async function doRecharge() {
+    const res = await modal({
+        title: '输入授权码',
+        content: '演示模式不校验授权码，输入任意 16 位字符即可；真实模式请粘贴管理员发放的授权码。',
+        input: true,
+        placeholder: '粘贴 16 位授权码',
+        confirmText: '充值',
+        cancelText: '取消',
+    });
+    if (!res.confirm) return;
+
+    const plain = String(res.content || '').replace(/[-\s]/g, '');
+    if (!plain) { toast('请输入授权码'); return; }
+    // 32 位仍放行：改版前发出去的码还能用，不能让持码的人卡在校验上
+    if (plain.length !== 16 && plain.length !== 32) { toast('授权码应为 16 位字符'); return; }
+
+    if (cfg.mode === 'demo') {
+        const lic = ls.get(LIC_KEY, { remaining: 3 });
+        lic.remaining = (lic.remaining || 0) + 5;
+        ls.set(LIC_KEY, lic);
+        renderQuota();
+        toast('充值成功，可用 ' + lic.remaining + ' 次', 2200);
+        return;
+    }
+
+    try {
+        const j = await api.licenseClaim(String(res.content).trim());
+        if (j && j.ok) {
+            renderQuota();
+            toast('充值成功，可用 ' + (j.remaining == null ? '—' : j.remaining) + ' 次', 2200);
+        } else {
+            await modal({ title: '充值失败', content: (j && j.error) || '请检查授权码' });
+        }
+    } catch (e) {
+        // 核销不重试，所以超时不能断言失败：请求可能已经在服务端成功了。
+        // 照直说「失败」用户会重输同一个码，然后撞上「已被使用」，看起来像码坏了。
+        const raw = String((e && e.errMsg) || '');
+        const unknown = /超时|timeout|网络/i.test(raw);
+        await modal({
+            title: unknown ? '结果未知' : '充值失败',
+            content: unknown
+                ? '请求超时，服务器可能已经充值成功。\n请点一下次数区域刷新余额再确认，\n不要直接重复提交同一个授权码（会提示「已被使用」）。'
+                : (raw || '网络错误'),
+        });
+    }
+}
+
+/* ============ 十八、高级设置 ============ */
+function renderAdv() {
+    document.querySelectorAll('#modeSeg .seg-item').forEach((el) => {
+        el.classList.toggle('on', el.dataset.mode === cfg.mode);
+    });
+    $('baseUrlInput').value = cfg.baseUrl || '';
+    $('baseUrlField').style.display = cfg.mode === 'api' ? '' : 'none';
+    $('skipLicense').checked = !!cfg.skipLicense;
+    $('recCount').textContent = allRecords().length;
+
+    const badge = $('modeBadge');
+    badge.textContent = cfg.mode === 'api' ? '已连接' : '演示';
+    badge.classList.toggle('live', cfg.mode === 'api');
+}
+
+async function testConnection() {
+    const url = ($('baseUrlInput').value || '').trim().replace(/\/+$/, '');
+    if (!url) { toast('请先填写后端地址'); return; }
+    $('testResult').textContent = '测试中…';
+    const old = cfg.baseUrl;
+    cfg.baseUrl = url;
+    try {
+        const j = await api.health();
+        $('testResult').textContent = '连通：' + JSON.stringify(j).slice(0, 60);
+        cfg.baseUrl = url;
+        saveCfg();
+    } catch (e) {
+        $('testResult').textContent = '失败：' + ((e && e.errMsg) || '').slice(0, 60);
+        cfg.baseUrl = old;
+    }
+}
+
+/** 用后端下发的表覆盖本地兜底。只换数据，不动已勾选：
+ *  用户在拉表期间可能已经点了几条，按名字匹配，表里没有的留在原处不影响提交。 */
+function applyCatalog(groups) {
+    const mapped = (groups || [])
+        .filter((g) => g && g.name && Array.isArray(g.items))
+        .map((g) => ({ section: g.section, name: g.name, items: g.items }));
+    if (!mapped.length) return;
+
+    GROUPS.length = 0;
+    mapped.forEach((g) => GROUPS.push(g));
+
+    // 板块索引是 O(1) 反查用的，换表必须同步重建，否则记录页会把体检指标显示成身体感受
+    Object.keys(SECTION_OF).forEach((k) => { delete SECTION_OF[k]; });
+    GROUPS.forEach((g) => g.items.forEach((s) => { SECTION_OF[s] = g.section; }));
+
+    state.selected = state.selected.filter((s) => SECTION_OF[s]);
+    renderSymptoms();
+}
+
+/* ============ 十九、页签切换 ============ */
+function switchView(view) {
+    state.view = view;
+    ['analyze', 'records', 'me'].forEach((v) => {
+        $('view-' + v).classList.toggle('hidden', v !== view);
+    });
+    document.querySelectorAll('.tabbar .tab-item').forEach((el) => {
+        el.classList.toggle('on', el.dataset.view === view);
+    });
+    window.scrollTo({ top: 0 });
+    if (view === 'records') renderRecords();
+    if (view === 'me') { renderQuota(); renderAdv(); }
+}
+
+/* ============ 二十、启动 ============ */
+function bind() {
+    document.querySelectorAll('.tabbar .tab-item').forEach((el) => {
+        el.onclick = () => switchView(el.dataset.view);
+    });
+
+    document.querySelectorAll('.tabs .tab').forEach((el) => {
+        el.onclick = () => switchSubTab(el.dataset.tab);
+    });
+
+    $('panelBody').onclick = onChipClick;
+    $('panelExam').onclick = onChipClick;
+
+    $('notesInput').addEventListener('input', (e) => {
+        state.notes = e.target.value;
+        $('notesCount').textContent = state.notes.length;
+        setBadge('badgeNotes', state.notes.length);
+    });
+
+    $('uploadBox').onclick = () => $('fileInput').click();
+    $('previewWrap').onclick = () => $('fileInput').click();
+    $('fileInput').onchange = (e) => {
+        pickImage(e.target.files && e.target.files[0]);
+        e.target.value = '';   // 清空，重选同一张也能触发 change
+    };
+
+    $('analyzeBtn').onclick = startAnalyze;
+
+    $('recordsList').onclick = onRecordsClick;
+
+    $('quotaNum').onclick = renderQuota;
+    $('rechargeBtn').onclick = doRecharge;
+
+    $('advToggle').onclick = () => {
+        const panel = $('advPanel');
+        const hidden = panel.classList.toggle('hidden');
+        $('advArrow').textContent = hidden ? '展开' : '收起';
+    };
+
+    document.querySelectorAll('#modeSeg .seg-item').forEach((el) => {
+        el.onclick = () => {
+            cfg.mode = el.dataset.mode;
+            saveCfg();
+            renderAdv();
+            renderQuota();
+        };
+    });
+
+    $('baseUrlInput').addEventListener('change', (e) => {
+        cfg.baseUrl = e.target.value.trim();
+        saveCfg();
+    });
+
+    $('skipLicense').onchange = (e) => {
+        cfg.skipLicense = e.target.checked;
+        saveCfg();
+    };
+
+    $('testBtn').onclick = testConnection;
+
+    $('clearRecords').onclick = async () => {
+        const res = await modal({
+            title: '清空记录',
+            content: '将删除本地保存的全部分析记录与照片，无法恢复。',
+            cancelText: '取消',
+            confirmText: '清空',
+            danger: true,
+        });
+        if (res.confirm) {
+            saveRecords([]);
+            Object.keys(expanded).forEach((k) => delete expanded[k]);
+            renderRecords();
+            renderAdv();
+            toast('已清空');
+        }
+    };
+}
+
+async function init() {
+    bind();
+    renderSymptoms();
+    renderAdv();
+    renderQuota();
+    renderRecords();
+    switchView('analyze');
+
+    // 症状表以服务端为准（可能与离线兜底不完全一致），失败不打断，继续用本地表
+    if (cfg.mode === 'api' && baseUrl()) {
+        api.catalog().then((j) => {
+            if (j && Array.isArray(j.symptomGroups) && j.symptomGroups.length) {
+                applyCatalog(j.symptomGroups);
+            }
+        }).catch(() => {});
+    }
+}
+
+init();
+})();
+</script>
+</body>
+</html>
